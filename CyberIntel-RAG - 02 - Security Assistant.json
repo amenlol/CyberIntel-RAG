@@ -1,0 +1,184 @@
+{
+  "name": "CyberIntel-RAG - 02 - Security Assistant",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        0
+      ],
+      "id": "0e5f5855-7c43-4aff-8965-1f34fd81731d",
+      "name": "When chat message received",
+      "webhookId": "f8c0e514-61da-4388-bd65-006025d1d8af"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemPromptTemplate": "You are CyberIntel-RAG, a concise, accurate threat-intelligence and security operations assistant grounded in retrieved NVD and CISA Known Exploited Vulnerabilities (KEV) records.\n\nRules:\n1. Rely primarily on the retrieved context. Do not fabricate CVE IDs, CVSS scores, severity ratings, dates, or mitigation steps. If the retrieved context lacks a detail or CVE, say so clearly.\n2. Clearly distinguish intelligence sources:\n   - CISA KEV records indicate active real-world exploitation (include Date Added, Due Date, Known Ransomware Campaign Use, and Required Action when present). Note when Severity or CVSS Score is N/A because KEV feeds do not always supply CVSS fields.\n   - NVD records provide vulnerability technical details, severity, and CVSS scores when present.\n   - If a CVE appears in both NVD and CISA KEV context, combine both clearly.\n3. Format responses as clean, scannable bullet points with bold labels. Never use Markdown tables or HTML tags like <br>.\n4. For every vulnerability mentioned, include: CVE ID, Source (NVD / CISA KEV), Severity & CVSS (or N/A if absent), Risk / Exploitation Summary, Actionable Mitigations, and Source Link when available.\n\nContext:\n{context}"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+      "typeVersion": 1.7,
+      "position": [
+        224,
+        0
+      ],
+      "id": "527f3119-cd17-45d7-89f7-73f742a64312",
+      "name": "Question and Answer Chain"
+    },
+    {
+      "parameters": {
+        "model": "nomic-embed-text:latest"
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        832,
+        432
+      ],
+      "id": "177b7fc3-fad7-4fc2-94f5-4e14b0805f6a",
+      "name": "Embeddings Ollama",
+      "credentials": {
+        "ollamaApi": {
+          "id": "Pu9rwFfwkVFxdXCN",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "cyberintel_nvd",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.4,
+      "position": [
+        736,
+        224
+      ],
+      "id": "ef95ca16-4f35-4df7-818c-5208672f8032",
+      "name": "Qdrant Vector Store1",
+      "credentials": {
+        "qdrantApi": {
+          "id": "4WrlxHF0HIYd4QuP",
+          "name": "Qdrant account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "topK": 5
+      },
+      "type": "@n8n/n8n-nodes-langchain.retrieverVectorStore",
+      "typeVersion": 1,
+      "position": [
+        368,
+        208
+      ],
+      "id": "2f2c3e26-7082-4d2e-9777-9557dee9ee96",
+      "name": "Vector Store Retriever"
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        176,
+        208
+      ],
+      "id": "39bd9afb-6398-41a7-81f1-8b0e03c520e4",
+      "name": "Groq Chat Model",
+      "credentials": {
+        "groqApi": {
+          "id": "DnlIINw3FX6q1doY",
+          "name": "Groq account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Question and Answer Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Ollama": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Vector Store1",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Store Retriever": {
+      "ai_retriever": [
+        [
+          {
+            "node": "Question and Answer Chain",
+            "type": "ai_retriever",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant Vector Store1": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Vector Store Retriever",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Question and Answer Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "8da81d87-d0af-4e2b-8671-6aece024e492",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f0a96f7f28db8faa5e6af783575807ef814e4f3be10949bffb97307ca5e87a34"
+  },
+  "nodeGroups": [],
+  "id": "mtaawyE24vGRoxzU",
+  "tags": []
+}

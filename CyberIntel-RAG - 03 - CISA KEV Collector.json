@@ -1,0 +1,236 @@
+{
+  "name": "CyberIntel-RAG - 03 - CISA KEV Collector",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "3e4abf52-caa4-4568-8a69-bc1ac6499a09",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst vulns = data.vulnerabilities || [];\n\n// Sort newest first by dateAdded and take up to 20 items for low-heat batching\nconst recent = vulns\n  .sort((a, b) => (b.dateAdded || '').localeCompare(a.dateAdded || ''))\n  .slice(0, 20);\n\nreturn recent.map(v => {\n  const cveId = v.cveID;\n  const summaryText = [\n    `CVE ID: ${cveId}`,\n    `Source: CISA KEV`,\n    `Vendor / Project: ${v.vendorProject || 'N/A'}`,\n    `Product: ${v.product || 'N/A'}`,\n    `Vulnerability Name: ${v.vulnerabilityName || 'N/A'}`,\n    `Date Added: ${v.dateAdded || 'N/A'}`,\n    `Due Date: ${v.dueDate || 'N/A'}`,\n    `Known Ransomware Campaign Use: ${v.knownRansomwareCampaignUse || 'Unknown'}`,\n    `Description: ${v.shortDescription || ''}`,\n    `Required Action: ${v.requiredAction || ''}`,\n    `NVD Link: https://nvd.nist.gov/vuln/detail/${cveId}`\n  ].join('\\n');\n\n  return {\n    json: {\n      summaryText,\n      metadata: {\n        cveId,\n        source: 'CISA_KEV',\n        vendorProject: v.vendorProject || '',\n        product: v.product || '',\n        dateAdded: v.dateAdded || '',\n        ransomwareUse: v.knownRansomwareCampaignUse || 'Unknown',\n        sourceUrl: `https://nvd.nist.gov/vuln/detail/${cveId}`\n      }\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "97d65eae-68d6-4f2b-b95a-20bb30f8a06d",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:6333/collections/cyberintel_nvd/points/scroll",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"limit\": 1000, \"with_payload\": [\"metadata.cveId\"], \"with_vector\": false}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        0
+      ],
+      "id": "0c78a30c-5293-4cac-ae4c-04a6fcc20954",
+      "name": "Get Existing CVEs",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "cyberintel_nvd",
+          "mode": "id"
+        },
+        "embeddingBatchSize": 10,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.4,
+      "position": [
+        1056,
+        0
+      ],
+      "id": "2c17c2b3-795e-4c6b-92ce-b8641691c50a",
+      "name": "Qdrant Vector Store",
+      "credentials": {
+        "qdrantApi": {
+          "id": "4WrlxHF0HIYd4QuP",
+          "name": "Qdrant account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "nomic-embed-text:latest"
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        1104,
+        208
+      ],
+      "id": "cf60a2d0-c8cd-4a8a-867a-f8e1e9dea36a",
+      "name": "Embeddings Ollama",
+      "credentials": {
+        "ollamaApi": {
+          "id": "Pu9rwFfwkVFxdXCN",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        208
+      ],
+      "id": "5ec6ce87-54b9-4316-a6ab-8182c8777321",
+      "name": "Default Data Loader"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Collect existing \"cveId::source\" pairs from Qdrant scroll output\nconst scrollItems = $input.all();\nconst existingPairs = new Set();\n\nfor (const item of scrollItems) {\n  const points = item.json?.result?.points || [];\n  for (const pt of points) {\n    const meta = pt.payload?.metadata || {};\n    if (meta.cveId && meta.source) {\n      existingPairs.add(`${meta.cveId}::${meta.source}`);\n    }\n  }\n}\n\n// 2. Read parsed CISA KEV items from the parser node\nconst parsedItems = $('Code in JavaScript').all();\n\n// 3. Keep only items whose (cveId + source) is not already in Qdrant\nreturn parsedItems.filter(item => {\n  const meta = item.json.metadata || {};\n  if (!meta.cveId || !meta.source) return false;\n  return !existingPairs.has(`${meta.cveId}::${meta.source}`);\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        832,
+        0
+      ],
+      "id": "5f230456-b067-4b13-b430-33baae2be908",
+      "name": "Filter New CVEs"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 3,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "55fef76e-d5b6-43a5-9a1f-e96956d194aa",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Get Existing CVEs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Existing CVEs": {
+      "main": [
+        [
+          {
+            "node": "Filter New CVEs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings Ollama": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New CVEs": {
+      "main": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "b1f06f65-21f0-4050-aefb-ab37ebe31949",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f0a96f7f28db8faa5e6af783575807ef814e4f3be10949bffb97307ca5e87a34"
+  },
+  "nodeGroups": [],
+  "id": "gjA6qHHCNgm7HK3m",
+  "tags": []
+}

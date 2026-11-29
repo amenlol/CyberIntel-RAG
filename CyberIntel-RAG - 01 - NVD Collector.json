@@ -1,0 +1,260 @@
+{
+  "name": "CyberIntel-RAG - 01 - NVD Collector",
+  "nodes": [
+    {
+      "parameters": {
+        "url": "=https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=20&pubStartDate=2026-11-01T00:00:00.000&pubEndDate=2026-11-27T23:59:59.999",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "3f8504f2-9a37-469d-b475-ab784b09ac04",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst response = $input.first().json;\nconst data = response.body ?? response;\n\nconst result = typeof data === 'string'\n  ? JSON.parse(data)\n  : data;\n\nconst vulnerabilities = result.vulnerabilities ?? [];\n\nreturn vulnerabilities\n  .filter(({ cve }) => Boolean(cve?.id))\n  .map(({ cve }) => {\n\n    // 1. Extract English description\n    const description =\n      cve.descriptions?.find(d => d.lang === 'en')?.value ?? '';\n\n    // 2. Extract CVSS metrics\n    const metrics = cve.metrics ?? {};\n\n    const cvssMetric =\n      metrics.cvssMetricV40?.[0] ??\n      metrics.cvssMetricV31?.[0] ??\n      metrics.cvssMetricV30?.[0] ??\n      metrics.cvssMetricV2?.[0] ??\n      null;\n\n    const cvss = cvssMetric?.cvssData ?? null;\n\n    const cvssScore = cvss?.baseScore ?? null;\n\n    // 3. Extract severity, including older CVSS versions\n    let severity =\n      cvss?.baseSeverity ??\n      cvssMetric?.baseSeverity ??\n      null;\n\n    // Use score-based fallback only if NVD has no severity\n    if (!severity && cvssScore !== null) {\n      if (cvssScore >= 9.0) {\n        severity = 'CRITICAL';\n      } else if (cvssScore >= 7.0) {\n        severity = 'HIGH';\n      } else if (cvssScore >= 4.0) {\n        severity = 'MEDIUM';\n      } else if (cvssScore > 0) {\n        severity = 'LOW';\n      }\n    }\n\n    // 4. Extract and deduplicate weaknesses\n    const weaknesses = [...new Set(\n      (cve.weaknesses ?? [])\n        .flatMap(w => w.description ?? [])\n        .filter(d => d.lang === 'en')\n        .map(d => d.value)\n    )];\n\n    // 5. Extract and deduplicate reference URLs\n    const references = [\n      ...new Set(\n        (cve.references ?? [])\n          .map(r => r.url)\n          .filter(Boolean)\n      )\n    ];\n\n    // 6. Build NVD source URL\n    const sourceUrl =\n      `https://nvd.nist.gov/vuln/detail/${cve.id}`;\n\n    // 7. Prepare searchable vulnerability text\n    const summaryText = [\n      `CVE ID: ${cve.id}`,\n      `Published: ${cve.published ?? 'Unknown'}`,\n      `Last Modified: ${cve.lastModified ?? 'Unknown'}`,\n      `Severity: ${severity ?? 'Not available'}`,\n      `CVSS Score: ${cvssScore ?? 'Not available'}`,\n      `Weaknesses: ${weaknesses.join(', ') || 'None listed'}`,\n      `Description: ${description || 'Not available'}`,\n      `References: ${references.join(', ') || 'None listed'}`,\n      `Source: ${sourceUrl}`\n    ].join('\\n');\n\n    // 8. Return document and metadata\n    return {\n      json: {\n        summaryText,\n        metadata: {\n          cveId: cve.id,\n          severity,\n          cvssScore,\n          published: cve.published ?? null,\n          sourceUrl,\n          source: 'NVD'\n        }\n      }\n    };\n  });\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "00d52498-f619-4e96-a451-8d65f924a155",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "model": "nomic-embed-text:latest"
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        640,
+        208
+      ],
+      "id": "f4c5ef1b-2750-4e33-9b81-71c03815b6d4",
+      "name": "Embeddings Ollama",
+      "credentials": {
+        "ollamaApi": {
+          "id": "Pu9rwFfwkVFxdXCN",
+          "name": "Ollama account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.summaryText }}",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "cveId",
+                "value": "={{ $json.metadata.cveId }}"
+              },
+              {
+                "name": "severity",
+                "value": "={{ $json.metadata.severity }}"
+              },
+              {
+                "name": "cvssScore",
+                "value": "={{ $json.metadata.cvssScore }}"
+              },
+              {
+                "name": "published",
+                "value": "={{ $json.metadata.published }}"
+              },
+              {
+                "name": "sourceUrl",
+                "value": "={{ $json.metadata.sourceUrl }}"
+              },
+              {
+                "name": "=source",
+                "value": "={{ $json.metadata.source }}"
+              }
+            ]
+          }
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        816,
+        208
+      ],
+      "id": "9a488d02-41ef-40e8-941a-dcb35ace1a8d",
+      "name": "Default Data Loader"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "cyberintel_nvd",
+          "mode": "id"
+        },
+        "embeddingBatchSize": 20,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "9697a1fa-badd-406a-bacc-c6c6341a98f8",
+      "name": "Qdrant Vector Store",
+      "credentials": {
+        "qdrantApi": {
+          "id": "4WrlxHF0HIYd4QuP",
+          "name": "Qdrant account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:6333/collections/cyberintel_nvd/points/scroll",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"limit\": 1000,\n  \"with_payload\": [\"metadata.cveId\"],\n  \"with_vector\": false\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        0
+      ],
+      "id": "92d92c43-ad25-4525-bced-92cca3b7ee52",
+      "name": "Get Existing CVEs1",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Collect all CVE IDs already saved in Qdrant\nconst scrollResponse = $input.first().json;\nconst points = scrollResponse.result?.points || [];\nconst existingIds = new Set(\n  points\n    .map(p => p.payload?.metadata?.cveId)\n    .filter(Boolean)\n);\n\n// 2. Grab the parsed CVEs from your first Code node\nconst parsedItems = $('Code in JavaScript').all();\n\n// 3. Keep only CVEs that are NOT yet in Qdrant\nconst newItems = parsedItems.filter(item => {\n  const id = item.json.metadata?.cveId;\n  return id && !existingIds.has(id);\n});\n\nreturn newItems;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        48
+      ],
+      "id": "1d69ed28-5993-4292-ac1e-8191f03e972c",
+      "name": "Filter New CVEs"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 3
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "id": "742f4fdc-6379-4124-bbb7-b1c26eb074e8",
+      "name": "Schedule Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        []
+      ]
+    },
+    "Embeddings Ollama": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Default Data Loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Existing CVEs1": {
+      "main": [
+        [
+          {
+            "node": "Filter New CVEs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New CVEs": {
+      "main": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "versionId": "30c1d91b-54c6-435c-89ae-b77a18552ac7",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f0a96f7f28db8faa5e6af783575807ef814e4f3be10949bffb97307ca5e87a34"
+  },
+  "nodeGroups": [],
+  "id": "YtxANW8ntXB49eiG",
+  "tags": []
+}
